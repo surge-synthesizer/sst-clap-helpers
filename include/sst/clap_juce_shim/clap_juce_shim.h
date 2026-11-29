@@ -94,6 +94,8 @@ struct ClapJuceShim
 
   private:
     double guiScale{1.0};
+    // Linux: until a host calls set_scale, guiScale follows the display's scale
+    bool hostSetScale{false};
     void applyGuiScale() noexcept; // (re)applies guiScale to the holder transform
     void dumpSizeDebugInfo(const std::string &pfx, const std::string &func, int line);
 };
