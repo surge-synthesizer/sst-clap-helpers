@@ -243,6 +243,17 @@ bool ClapJuceShim::guiCreate(const char *api, bool isFloating) noexcept
     auto ed = editorProvider->createEditor();
     impl->setContents(ed);
 
+#if JUCE_LINUX
+    // Linux hosts rarely call set_scale, and CLAP then leaves DPI to the plugin.
+    // Take the scale JUCE finds for the display (Xft.dpi, GNOME scaling) and
+    // apply it ourselves, since the peer is pinned to 1.0 in guiSetParent.
+    if (!hostSetScale)
+    {
+        auto *display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        guiScale = (display && display->scale > 0.1) ? display->scale : 1.0;
+    }
+#endif
+
     // Some hosts (e.g. Bitwig) only send set_scale when it changes, not on every
     // create, and CLAP does not require otherwise. Re-apply a remembered scale to
     // the freshly built holder so a second open in the same session stays scaled.
@@ -305,6 +316,18 @@ bool ClapJuceShim::guiSetParent(const clap_window *window) noexcept
     const juce::MessageManagerLock mmLock;
     impl->desktop()->setVisible(false);
     impl->desktop()->addToDesktop(0, (void *)window->x11);
+#if JUCE_VERSION >= 0x08000D
+    // CLAP sizes on X11 are physical pixels and the editor reports its size
+    // unscaled. Up to 8.0.12 JUCE gave plug-in windows a native scale of 1.0;
+    // since 8.0.13 they take the desktop's scale too (Xft.dpi / GNOME scaling),
+    // so a 2x display draws the editor at twice the size of the window the host
+    // made for it, and it is clipped. Pin the peer to 1.0 as before.
+    if (auto *peer = impl->desktop()->getPeer())
+    {
+        peer->setCustomPlatformScaleFactor(1.0);
+        peer->setBounds(impl->desktop()->getBounds(), false);
+    }
+#endif
     auto *display = juce::XWindowSystem::getInstance()->getDisplay();
     juce::X11Symbols::getInstance()->xReparentWindow(
         display, (Window)impl->desktop()->getWindowHandle(), window->x11, 0, 0);
@@ -357,7 +380,13 @@ bool ClapJuceShim::guiGetSize(uint32_t *width, uint32_t *height) noexcept
     const juce::MessageManagerLock mmLock;
     if (impl->desktop())
     {
+#if JUCE_LINUX
+        // the desktop component is the X11 window, so its size is in physical
+        // pixels with guiScale applied
+        auto b = impl->desktop()->getBounds();
+#else
         auto b = impl->edHolder()->getBounds();
+#endif
 
         *width = (uint32_t)b.getWidth();
         *height = (uint32_t)b.getHeight();
@@ -378,7 +407,7 @@ bool ClapJuceShim::guiGetSize(uint32_t *width, uint32_t *height) noexcept
 // guiSetScale so it can also run when the holder is rebuilt on a second gui open.
 void ClapJuceShim::applyGuiScale() noexcept
 {
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_LINUX
     if (impl->edHolder() && impl->desktop())
     {
         impl->edHolder()->setTransform(juce::AffineTransform().scaled(guiScale));
@@ -393,15 +422,12 @@ bool ClapJuceShim::guiSetScale(double scale) noexcept
     TRACEOUT(" scale=" << scale);
 
 #if JUCE_LINUX
-    return false;
-    // This should in theory work on linux now. Need to test it tho
-    // impl->edHolder()->setTransform(juce::AffineTransform().scaled(scale));
-    // impl->desktop()->setBounds(impl->edHolder()->getBoundsInParent());
-#else
+    const juce::MessageManagerLock mmLock;
+    hostSetScale = true;
+#endif
     guiScale = scale;
     applyGuiScale();
     return true;
-#endif
 }
 
 void ClapJuceShim::dumpSizeDebugInfo(const std::string &pfx, const std::string &func, int line)
