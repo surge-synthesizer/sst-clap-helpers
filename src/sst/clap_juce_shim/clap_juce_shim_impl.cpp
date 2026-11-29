@@ -316,6 +316,18 @@ bool ClapJuceShim::guiSetParent(const clap_window *window) noexcept
     impl->desktop()->setOpaque(true);
     impl->desktop()->setTopLeftPosition(0, 0);
     impl->desktop()->addToDesktop(0, (void *)window->win32);
+#if JUCE_VERSION >= 0x08000D
+    // CLAP sizes on Windows are physical pixels and the host's set_scale is
+    // applied by us as a transform on the holder (applyGuiScale). Since JUCE
+    // 8.0.13 a child HWND peer also scales by the parent window's DPI, which
+    // double-scales the UI (150% display -> 225%). Pin the peer to 1.0 so the
+    // only scaling is the one the host asked for.
+    if (auto *peer = impl->desktop()->getPeer())
+    {
+        peer->setCustomPlatformScaleFactor(1.0);
+        peer->setBounds(impl->desktop()->getBounds(), false);
+    }
+#endif
     impl->desktop()->setVisible(true);
     return true;
 #else
